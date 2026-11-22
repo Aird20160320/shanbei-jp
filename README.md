@@ -2,6 +2,8 @@
 
 一个在浏览器里运行的日语单词练习。学习法参考扇贝：选一本词书，按每天的新词数量学习，到期的词进入复习，完成当天计划后打卡。
 
+线上地址：https://aird20160320.github.io/shanbei-jp/
+
 词书有 N5（约 800）、N4（约 750）、N3（约 1800）、N2（约 3200）、N1（约 4000）和日常会话。N4 及以上会包含更低级别。也可以自己新建词书，写上日语、读音和中文。翻开卡片先回忆读音和意思，再用「不认识 / 模糊 / 认识 / 太简单」决定下次什么时候见。统计页的记忆曲线会把正在记的词标在遗忘曲线上：刚记住接近 100%，降到 80% 左右再次复习。每个词的详情里也能看到它自己的曲线。也可以把词放进生词本。
 
 进度默认保存在这台浏览器里。也可以在「我的」里连接 Google Drive，把进度同步到你的 Drive 应用数据目录（需要自建 OAuth Client ID，并启用 Drive API；授权来源加 `http://localhost:5173`）。内置 JLPT 词表释义来自 [eggrolls JLPT 一万词](https://github.com/5mdld/anki-jlpt-decks)（CC BY-NC 4.0），仅供个人学习，和扇贝官方无关。重新生成词库：先把 `deck-source/notes.csv` 放到 `scripts/raw/notes.csv`，再运行 `python3 scripts/build-vocab.py`。
