@@ -87,7 +87,7 @@ export function DriveSyncPanel() {
         />
       </label>
       <p className="drive-help">
-        授权来源填 <code>http://localhost:5173</code>。重定向 URI 可留空（用 token 客户端）。
+        授权的 JavaScript 来源同时加上本地 <code>http://localhost:5173</code> 和线上网站地址。重定向 URI 可留空。
       </p>
       <div className="drive-actions">
         {status?.connected ? (
