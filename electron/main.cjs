@@ -4,7 +4,7 @@ const path = require('path');
 
 const DIST_INDEX = path.join(__dirname, '../dist/index.html');
 
-app.setName('扇贝日语');
+app.setName('每日日语');
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -25,7 +25,7 @@ function createWindow() {
     height: Math.min(900, area.height),
     minWidth: Math.min(960, area.width),
     minHeight: Math.min(640, area.height),
-    title: '扇贝日语',
+    title: '每日日语',
     backgroundColor: '#e7eee9',
     autoHideMenuBar: true,
     show: false,
@@ -50,10 +50,10 @@ function createWindow() {
   win.loadURL(
     'data:text/html;charset=utf-8,' +
       encodeURIComponent(`<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>扇贝日语</title></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>每日日语</title></head>
 <body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#e7eee9;color:#17241d;font-family:sans-serif">
   <main style="max-width:420px;padding:32px">
-    <h1 style="font-weight:600">扇贝日语还没打包好</h1>
+    <h1 style="font-weight:600">每日日语还没打包好</h1>
     <p>在项目目录里运行 <code>npm run desktop</code>，窗口会自己打开。</p>
   </main>
 </body></html>`),

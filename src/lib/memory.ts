@@ -1,13 +1,13 @@
 import type { Card } from '../types';
-import { DAY_MS, INTERVALS, clampStage, startOfDay } from './srs';
+import { DAY_MS, EBBINGHAUS_MS, clampStage, intervalMs, startOfDay } from './srs';
 
 /** 记忆降到这个比例时安排下一次复习。 */
 export const RETENTION_FLOOR = 0.8;
 
-/** 还没稳住的词，按大约 20 分钟掉到复习线来画。 */
-const SHORT_INTERVAL_DAYS = 20 / (24 * 60);
+/** 刚选了不记得、间隔还是 0 的词，按 1 分钟画到复习线。有具体间隔时用间隔本身。 */
+const SHORT_INTERVAL_DAYS = 1 / (24 * 60);
 
-export const LADDER_DAYS = INTERVALS.slice(1);
+export const LADDER_DAYS = EBBINGHAUS_MS.map((ms) => ms / DAY_MS);
 
 export function retentionAt(elapsedDays: number, intervalDays: number): number {
   const elapsed = Math.max(0, elapsedDays);
@@ -24,7 +24,7 @@ export function reviewedAtOf(card: Card): number {
   if (!card.introduced) return 0;
   if (card.reviewedAt > 0) return card.reviewedAt;
   if (card.stage <= 0) return card.updatedAt || card.due;
-  const interval = INTERVALS[clampStage(card.stage)] * DAY_MS;
+  const interval = intervalMs(clampStage(card.stage));
   const fromDue = card.due - interval;
   if (card.updatedAt > 0 && Math.abs(card.updatedAt + interval - card.due) < 60 * 60 * 1000) return card.updatedAt;
   return Math.max(0, fromDue);
@@ -88,7 +88,7 @@ export function dueBuckets(cards: Card[], now: number, days: number): number[] {
   const today = startOfDay(now);
   const buckets = Array.from({ length: days }, () => 0);
   for (const card of cards) {
-    if (!card.introduced) continue;
+    if (!card.introduced || card.killed) continue;
     const dueDay = startOfDay(card.due <= now ? now : card.due);
     const index = Math.round((dueDay - today) / DAY_MS);
     if (index >= 0 && index < days) buckets[index] += 1;

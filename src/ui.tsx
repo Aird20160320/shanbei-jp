@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react';
 
-export type View = 'home' | 'learn' | 'books' | 'book' | 'stats' | 'me' | 'notebook';
+export type View = 'home' | 'learn' | 'courses' | 'lesson' | 'books' | 'book' | 'stats' | 'me' | 'notebook';
 
 export type UiValue = {
   view: View;

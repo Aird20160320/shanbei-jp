@@ -4,10 +4,10 @@ import { wordsForBook } from './catalog';
 import { splitHighlight } from './highlight';
 import { matchesReading } from './kana';
 import { freshState, reducer } from './reducer';
-import { buildSession, nextQueue } from './session';
+import { advanceGroupedSession, buildSession, dropGroupedWord, formatGroupLabel, isFirstPass, nextQueue, splitSessionGroups, startGroupedSession, type GroupedCursor } from './session';
 import { sanitize } from './storage';
 import { dueBuckets, placeOnLadder, retentionAt, wordRetention } from './memory';
-import { applyRating, computeStreak, DAY_MS, dayKey, emptyCard, isBookGoalMet, prevDay, previewDelay, reviewMeter } from './srs';
+import { applyRating, computeStreak, DAY_MS, dayKey, emptyCard, isBookGoalMet, isDue, isMastered, prevDay, previewDelay, reviewMeter, stageLabel, startOfDay } from './srs';
 
 const now = new Date(2026, 9, 21, 8, 30, 0).getTime();
 
@@ -40,18 +40,22 @@ describe('词库', () => {
 });
 
 describe('间隔', () => {
-  it('新词的四种选择间隔不同', () => {
-    const labels = ['again', 'hard', 'good', 'easy'].map((rating) => previewDelay(0, rating as 'again' | 'hard' | 'good' | 'easy'));
-    expect(new Set(labels).size).toBe(4);
-    expect(labels[0]).toBe('马上');
-  });
-
-  it('认识会升阶段，不认识会打回马上复习', () => {
-    const known = applyRating(emptyCard(), 'good', now);
-    expect(known.introduced).toBe(true);
-    expect(known.stage).toBe(2);
-    expect(known.due).toBe(now + 2 * DAY_MS);
-    const missed = applyRating(known, 'again', now + 1000);
+  it('记得按天往后排，不记得回到马上', () => {
+    expect(previewDelay(0, 'again')).toBe('马上');
+    expect(previewDelay(0, 'good')).toBe('明天');
+    expect(previewDelay(1, 'good')).toBe('2 天');
+    expect(previewDelay(2, 'good')).toBe('4 天');
+    const days = [1, 2, 4, 7, 15, 30];
+    let card = emptyCard();
+    days.forEach((day, index) => {
+      card = applyRating(card, 'good', now);
+      expect(card.stage).toBe(index + 1);
+      expect(card.due).toBe(startOfDay(now) + day * DAY_MS);
+    });
+    const capped = applyRating(card, 'good', now);
+    expect(capped.stage).toBe(6);
+    expect(capped.due).toBe(startOfDay(now) + 30 * DAY_MS);
+    const missed = applyRating(capped, 'again', now + 1000);
     expect(missed.stage).toBe(0);
     expect(missed.due).toBe(now + 1000);
     expect(missed.lapses).toBe(1);
@@ -80,14 +84,19 @@ describe('间隔', () => {
 });
 
 describe('一组学习', () => {
-  it('每天新词可以改成 1 到 50 之间的数量', () => {
-    let state = reducer(freshState(now), { type: 'set-daily', dailyNew: 8, now });
-    expect(state.settings.dailyNew).toBe(8);
-    expect(buildSession(state, now, false)).toHaveLength(8);
-    expect(reducer(state, { type: 'set-daily', dailyNew: 0, now }).settings.dailyNew).toBe(8);
-    expect(reducer(state, { type: 'set-daily', dailyNew: 51, now }).settings.dailyNew).toBe(8);
-    const kept = sanitize({ settings: { bookId: 'n5', dailyNew: 8, autoSpeak: true, nickname: '同学' }, cards: {}, today: { date: '2026-10-21', books: {} }, activity: {} }, now);
-    expect(kept.settings.dailyNew).toBe(8);
+  it('每天新词只能是 10、20、30、50、100', () => {
+    let state = freshState(now);
+    for (const count of [10, 20, 30, 50, 100]) {
+      state = reducer(state, { type: 'set-daily', dailyNew: count, now });
+      expect(state.settings.dailyNew).toBe(count);
+      expect(buildSession(state, now, false)).toHaveLength(count);
+    }
+    expect(reducer(state, { type: 'set-daily', dailyNew: 8, now }).settings.dailyNew).toBe(100);
+    expect(reducer(state, { type: 'set-daily', dailyNew: 15, now }).settings.dailyNew).toBe(100);
+    const kept = sanitize({ settings: { bookId: 'n5', dailyNew: 50, autoSpeak: true, nickname: '同学' }, cards: {}, today: { date: '2026-10-21', books: {} }, activity: {} }, now);
+    expect(kept.settings.dailyNew).toBe(50);
+    expect(kept.settings.clozeExample).toBe(true);
+    expect(reducer(kept, { type: 'toggle-cloze' }).settings.clozeExample).toBe(false);
     const dropped = sanitize({ settings: { bookId: 'n5', dailyNew: 80, autoSpeak: true, nickname: '同学' }, cards: {}, today: { date: '2026-10-21', books: {} }, activity: {} }, now);
     expect(dropped.settings.dailyNew).toBe(10);
   });
@@ -125,17 +134,164 @@ describe('一组学习', () => {
   });
 });
 
+describe('十个一组', () => {
+  function items(count: number) {
+    return words.slice(0, count).map((word) => ({ word, kind: 'new' as const, passes: 0 }));
+  }
+
+  function ids(cursor: GroupedCursor) {
+    return cursor.queue.map((item) => item.word.id);
+  }
+
+  it('按十个切开，最后一组可以不足十个，加学五个单独成组', () => {
+    expect(splitSessionGroups(items(23), false).map((group) => group.length)).toEqual([10, 10, 3]);
+    expect(splitSessionGroups(items(10), false).map((group) => group.length)).toEqual([10]);
+    expect(splitSessionGroups([], false)).toEqual([]);
+    expect(splitSessionGroups(items(12), true).map((group) => group.length)).toEqual([12]);
+
+    const state = freshState(now);
+    const today = buildSession(state, now, false);
+    const extra = buildSession(state, now, true);
+    expect(splitSessionGroups(today, false).map((group) => group.length)).toEqual([10]);
+    expect(extra).toHaveLength(5);
+    expect(splitSessionGroups(extra, true).map((group) => group.length)).toEqual([5]);
+    expect(formatGroupLabel(0, 3)).toBe('第 1/3 组');
+    expect(formatGroupLabel(2, 3)).toBe('第 3/3 组');
+  });
+
+  it('again 只留在本组，巩固遍不再算第一遍', () => {
+    const list = items(12);
+    let cursor = startGroupedSession(list, false);
+    expect(cursor.groups.map((group) => group.length)).toEqual([10, 2]);
+    expect(formatGroupLabel(cursor.groupIndex, cursor.groups.length)).toBe('第 1/2 组');
+
+    for (let index = 0; index < 8; index += 1) {
+      const step = advanceGroupedSession(cursor, 'good');
+      expect(step.firstPass).toBe(true);
+      expect(step.leftQueue).toBe(true);
+      cursor = step.cursor;
+    }
+    expect(ids(cursor)).toEqual([list[8].word.id, list[9].word.id]);
+
+    const again = advanceGroupedSession(cursor, 'again');
+    cursor = again.cursor;
+    expect(again.firstPass).toBe(true);
+    expect(again.leftQueue).toBe(false);
+    expect(cursor.phase).toBe('learn');
+    expect(cursor.groupIndex).toBe(0);
+    expect(ids(cursor)).toEqual([list[9].word.id, list[8].word.id]);
+    expect(ids(cursor)).not.toContain(list[10].word.id);
+
+    while (cursor.phase === 'learn') {
+      cursor = advanceGroupedSession(cursor, 'good').cursor;
+    }
+    expect(cursor.phase).toBe('consolidate');
+    expect(cursor.groupIndex).toBe(0);
+    expect(ids(cursor)).toEqual(list.slice(0, 10).map((item) => item.word.id));
+    expect(cursor.queue.every((item) => item.passes === 0)).toBe(true);
+    expect(isFirstPass('consolidate', cursor.queue[0])).toBe(false);
+
+    const reinforce = advanceGroupedSession(cursor, 'again');
+    cursor = reinforce.cursor;
+    expect(reinforce.firstPass).toBe(false);
+    expect(cursor.groupIndex).toBe(0);
+    expect(cursor.phase).toBe('consolidate');
+    expect(ids(cursor)).toContain(list[0].word.id);
+    expect(ids(cursor).some((id) => id === list[10].word.id || id === list[11].word.id)).toBe(false);
+
+    let guard = 0;
+    while (cursor.groupIndex === 0 && guard < 40) {
+      const step = advanceGroupedSession(cursor, 'good');
+      expect(step.firstPass).toBe(false);
+      cursor = step.cursor;
+      guard += 1;
+    }
+    expect(cursor.groupIndex).toBe(1);
+    expect(cursor.phase).toBe('learn');
+    expect(ids(cursor)).toEqual([list[10].word.id, list[11].word.id]);
+
+    const seen = new Set<string>();
+    guard = 0;
+    let finished = false;
+    while (!finished && guard < 20) {
+      const step = advanceGroupedSession(cursor, 'good');
+      if (cursor.phase === 'learn') {
+        expect(step.firstPass).toBe(true);
+        seen.add(cursor.queue[0].word.id);
+      } else {
+        expect(step.firstPass).toBe(false);
+      }
+      finished = step.finished;
+      cursor = step.cursor;
+      guard += 1;
+    }
+    expect(finished).toBe(true);
+    expect(cursor.queue).toEqual([]);
+    expect([...seen]).toEqual([list[10].word.id, list[11].word.id]);
+  });
+
+  it('加学五个认完并巩固后直接结束', () => {
+    const list = items(5);
+    let cursor = startGroupedSession(list, true);
+    expect(cursor.groups).toHaveLength(1);
+    let finished = false;
+    let learnPasses = 0;
+    let consolidatePasses = 0;
+    let guard = 0;
+    while (!finished && guard < 20) {
+      const step = advanceGroupedSession(cursor, 'good');
+      if (cursor.phase === 'learn') learnPasses += 1;
+      else consolidatePasses += 1;
+      expect(step.firstPass).toBe(cursor.phase === 'learn');
+      finished = step.finished;
+      cursor = step.cursor;
+      guard += 1;
+    }
+    expect(finished).toBe(true);
+    expect(learnPasses).toBe(5);
+    expect(consolidatePasses).toBe(5);
+    expect(cursor.queue).toEqual([]);
+  });
+
+  it('斩掉的词不会在本组巩固里再出现', () => {
+    const list = items(2);
+    let cursor = startGroupedSession(list, true);
+    cursor = dropGroupedWord(cursor, list[0].word.id);
+    expect(ids(cursor)).toEqual([list[1].word.id]);
+    expect(cursor.phase).toBe('learn');
+    cursor = advanceGroupedSession(cursor, 'good').cursor;
+    expect(cursor.phase).toBe('consolidate');
+    expect(ids(cursor)).toEqual([list[1].word.id]);
+  });
+
+  it('斩掉的词不会出现在后面一组', () => {
+    const list = items(12);
+    let cursor = startGroupedSession(list, false);
+    cursor = dropGroupedWord(cursor, list[0].word.id);
+    while (cursor.phase === 'learn' && cursor.groupIndex === 0) {
+      cursor = advanceGroupedSession(cursor, 'good').cursor;
+    }
+    expect(cursor.phase).toBe('consolidate');
+    expect(ids(cursor)).not.toContain(list[0].word.id);
+    while (cursor.groupIndex === 0) {
+      cursor = advanceGroupedSession(cursor, 'good').cursor;
+    }
+    expect(cursor.groupIndex).toBe(1);
+    expect(ids(cursor)).toEqual([list[10].word.id, list[11].word.id]);
+  });
+});
+
 describe('进度', () => {
   it('学满目标后打卡，调高目标会取消当天打卡', () => {
-    let state = reducer(freshState(now), { type: 'set-daily', dailyNew: 5, now });
+    let state = freshState(now);
     const list = wordsInBook('n5');
-    for (let index = 0; index < 4; index += 1) {
+    for (let index = 0; index < 9; index += 1) {
       state = reducer(state, { type: 'rate', wordId: list[index].id, rating: 'good', kind: 'new', firstPass: true, now });
     }
     expect(state.today.books.n5.checkedIn).toBe(false);
-    const missed = list[4];
+    const missed = list[9];
     state = reducer(state, { type: 'rate', wordId: missed.id, rating: 'again', kind: 'new', firstPass: true, now });
-    expect(state.today.books.n5.newCount).toBe(5);
+    expect(state.today.books.n5.newCount).toBe(10);
     expect(state.today.books.n5.checkedIn).toBe(true);
     expect(state.cards[missed.id].due).toBe(now);
     expect(state.activity[dayKey(new Date(now))].checkedIn).toBe(true);
@@ -144,24 +300,24 @@ describe('进度', () => {
     expect(review.some((item) => item.word.id === missed.id && item.kind === 'review')).toBe(true);
     expect(review.some((item) => item.kind === 'new')).toBe(false);
 
-    state = reducer(state, { type: 'set-daily', dailyNew: 10, now });
+    state = reducer(state, { type: 'set-daily', dailyNew: 20, now });
     expect(state.today.books.n5.checkedIn).toBe(false);
-    state = reducer(state, { type: 'set-daily', dailyNew: 5, now });
+    state = reducer(state, { type: 'set-daily', dailyNew: 10, now });
     expect(state.today.books.n5.checkedIn).toBe(true);
 
-    state = reducer(state, { type: 'toggle-notebook', wordId: list[5].id, now });
-    expect(state.cards[list[5].id].notebook).toBe(true);
-    expect(state.cards[list[5].id].introduced).toBe(false);
-    state = reducer(state, { type: 'rate', wordId: list[5].id, rating: 'good', kind: 'new', firstPass: true, now });
-    expect(state.cards[list[5].id].notebook).toBe(true);
-    expect(state.cards[list[5].id].introduced).toBe(true);
+    state = reducer(state, { type: 'toggle-notebook', wordId: list[10].id, now });
+    expect(state.cards[list[10].id].notebook).toBe(true);
+    expect(state.cards[list[10].id].introduced).toBe(false);
+    state = reducer(state, { type: 'rate', wordId: list[10].id, rating: 'good', kind: 'new', firstPass: true, now });
+    expect(state.cards[list[10].id].notebook).toBe(true);
+    expect(state.cards[list[10].id].introduced).toBe(true);
   });
 
   it('跨天后保留昨天的打卡', () => {
-    let state = reducer(freshState(now), { type: 'set-daily', dailyNew: 5, now });
+    let state = freshState(now);
     const list = wordsInBook('n5');
-    for (const word of list.slice(0, 5)) {
-      state = reducer(state, { type: 'rate', wordId: word.id, rating: 'easy', kind: 'new', firstPass: true, now });
+    for (const word of list.slice(0, 10)) {
+      state = reducer(state, { type: 'rate', wordId: word.id, rating: 'good', kind: 'new', firstPass: true, now });
     }
     const tomorrow = now + DAY_MS;
     state = reducer(state, { type: 'tick', now: tomorrow });
@@ -176,7 +332,7 @@ describe('进度', () => {
     const sample = wordsInBook('n5')[0];
     const kept = sanitize(
       {
-        settings: { bookId: 'n3', dailyNew: 15, autoSpeak: false, nickname: '  埃里克同学超出了 ' },
+        settings: { bookId: 'n3', dailyNew: 20, autoSpeak: false, nickname: '  埃里克同学超出了 ' },
         cards: {
           [sample.id]: { introduced: false, stage: 6, due: 1, notebook: true, lapses: 0, reviews: 0, correct: 0, updatedAt: 1 },
           missing: { introduced: true },
@@ -187,7 +343,7 @@ describe('进度', () => {
       now,
     );
     expect(kept.settings.bookId).toBe('n3');
-    expect(kept.settings.dailyNew).toBe(15);
+    expect(kept.settings.dailyNew).toBe(20);
     expect(kept.settings.nickname).toBe('埃里克同学超出了');
     expect(kept.cards[sample.id].stage).toBe(0);
     expect(kept.cards[sample.id].notebook).toBe(true);
@@ -205,23 +361,23 @@ describe('记忆曲线', () => {
     expect(retentionAt(4, 2)).toBeLessThan(0.8);
   });
 
-  it('认识之后落在对应间隔上，过期后掉到复习线以下', () => {
+  it('记得之后落在第一档，到点时大约还剩 80%', () => {
     const card = applyRating(emptyCard(), 'good', now);
     expect(card.reviewedAt).toBe(now);
+    expect(card.due).toBe(startOfDay(now) + DAY_MS);
     const fresh = placeOnLadder(card, now);
     expect(fresh?.y).toBeCloseTo(1, 2);
-    expect(fresh?.x).toBeCloseTo(1 / 8, 2);
-    const halfway = placeOnLadder(card, now + DAY_MS);
-    expect(halfway?.y).toBeCloseTo(Math.sqrt(0.8), 2);
-    const late = placeOnLadder(card, now + 3 * DAY_MS);
+    const due = placeOnLadder(card, card.due);
+    expect(due?.y).toBeCloseTo(0.8, 2);
+    const late = placeOnLadder(card, card.due + DAY_MS);
     expect(late && late.y).toBeLessThan(0.8);
-    expect(late?.x).toBeCloseTo(2 / 8, 2);
   });
 
   it('今天到期和两天后到期会落进不同的格子', () => {
-    const soon = applyRating(emptyCard(), 'good', now);
+    let later = emptyCard();
+    for (let step = 0; step < 2; step += 1) later = applyRating(later, 'good', now);
     const missed = applyRating(emptyCard(), 'again', now - DAY_MS);
-    expect(dueBuckets([soon, missed, emptyCard()], now, 7)).toEqual([1, 0, 1, 0, 0, 0, 0]);
+    expect(dueBuckets([later, missed, emptyCard(), { ...emptyCard(), introduced: true, killed: true }], now, 7)).toEqual([1, 0, 1, 0, 0, 0, 0]);
     expect(wordRetention(missed, now)).toBeLessThan(0.8);
   });
 
@@ -337,5 +493,134 @@ describe('自建词书', () => {
     expect(kept.customWords.map((word) => word.word)).toEqual(['切符']);
     expect(kept.cards['cw-abc-0'].introduced).toBe(true);
     expect(kept.today.books['cb-abc-0'].newCount).toBe(1);
+  });
+});
+
+describe('斩', () => {
+  it('斩掉后本组和新学、复习里都没有这个词', () => {
+    let state = freshState(now);
+    const word = wordsInBook('n5')[0];
+    expect(buildSession(state, now, false).some((item) => item.word.id === word.id)).toBe(true);
+    state = reducer(state, { type: 'kill', wordId: word.id, now });
+    expect(state.cards[word.id].introduced).toBe(true);
+    expect(state.cards[word.id].killed).toBe(true);
+    expect(state.cards[word.id].reviews).toBe(0);
+    expect(isDue(state.cards[word.id], now)).toBe(false);
+    expect(isMastered(state.cards[word.id])).toBe(true);
+    expect(stageLabel(state.cards[word.id])).toBe('已斩');
+    expect(emptyCard().killed).toBeFalsy();
+    expect(buildSession(state, now, false).some((item) => item.word.id === word.id)).toBe(false);
+    expect(buildSession(state, now, true).some((item) => item.word.id === word.id)).toBe(false);
+    expect(state.today.books.n5.newCount).toBe(1);
+    state = reducer(state, { type: 'kill', wordId: word.id, now: now + 1 });
+    expect(state.today.books.n5.newCount).toBe(1);
+
+    const learned = reducer(freshState(now), { type: 'rate', wordId: word.id, rating: 'again', kind: 'new', firstPass: true, now });
+    expect(isDue(learned.cards[word.id], now)).toBe(true);
+    const killed = reducer(learned, { type: 'kill', wordId: word.id, now: now + 1 });
+    expect(isDue(killed.cards[word.id], now + 1)).toBe(false);
+    expect(buildSession(killed, now + 1, false).some((item) => item.word.id === word.id)).toBe(false);
+    expect(killed.cards[word.id].stage).toBe(0);
+    expect(killed.today.books.n5.newCount).toBe(1);
+  });
+
+  it('相同读音的关联词一起斩，各自的生词本还在', () => {
+    let state = reducer(freshState(now), { type: 'create-book', name: '斩词', now });
+    const bookId = state.customBooks[0].id;
+    state = reducer(state, { type: 'add-word', bookId, word: '猫', reading: 'ねこ', pos: '名', def: '猫', now });
+    state = reducer(state, { type: 'add-word', bookId, word: '猫', reading: 'ねこ', pos: '名', def: '猫咪', now: now + 1 });
+    const [first, second] = state.customWords;
+    state = reducer(state, { type: 'set-book', bookId });
+    state = {
+      ...state,
+      cards: {
+        [first.id]: { ...emptyCard(), introduced: true, stage: 3, due: now - DAY_MS, notebook: true, reviews: 2, updatedAt: now },
+        [second.id]: { ...emptyCard(), notebook: false },
+      },
+    };
+    expect(buildSession(state, now, false).some((item) => item.word.id === first.id && item.kind === 'review')).toBe(true);
+
+    state = reducer(state, { type: 'kill', wordId: second.id, now: now + 2 });
+    expect(state.cards[first.id]).toMatchObject({ introduced: true, killed: true, notebook: true, stage: 3, reviews: 2 });
+    expect(state.cards[second.id]).toMatchObject({ introduced: true, killed: true, notebook: false, stage: 0, reviews: 0 });
+    expect(isDue(state.cards[first.id], now + 2)).toBe(false);
+    expect(isDue(state.cards[second.id], now + 2)).toBe(false);
+    expect(isMastered(state.cards[second.id])).toBe(true);
+    expect(stageLabel(state.cards[second.id])).toBe('已斩');
+    const ids = buildSession(state, now + 2, false).map((item) => item.word.id);
+    expect(ids).not.toContain(first.id);
+    expect(ids).not.toContain(second.id);
+
+    const rated = reducer(state, { type: 'rate', wordId: second.id, rating: 'good', kind: 'review', firstPass: false, now: now + 2 });
+    expect(rated.cards[first.id].killed).toBe(true);
+    expect(rated.cards[second.id].killed).toBe(true);
+
+    const restored = reducer(state, { type: 'unkill', wordId: first.id, now: now + 3 });
+    expect(restored.cards[first.id].killed).toBe(false);
+    expect(restored.cards[second.id].killed).toBe(false);
+    expect(restored.cards[first.id].introduced).toBe(true);
+    expect(restored.cards[first.id].stage).toBe(3);
+    expect(restored.cards[first.id].notebook).toBe(true);
+    expect(restored.cards[second.id].notebook).toBe(false);
+    expect(isDue(restored.cards[first.id], now + 3)).toBe(true);
+    expect(buildSession(restored, now + 3, false).some((item) => item.word.id === first.id && item.kind === 'review')).toBe(true);
+  });
+
+  it('读档时保住斩掉的标记', () => {
+    const sample = wordsInBook('n5')[0];
+    const kept = sanitize(
+      {
+        settings: { bookId: 'n5', dailyNew: 10, autoSpeak: true, nickname: '同学' },
+        srsVersion: 3,
+        cards: {
+          [sample.id]: {
+            introduced: true,
+            stage: 2,
+            due: now,
+            notebook: true,
+            killed: true,
+            lapses: 1,
+            reviews: 2,
+            correct: 1,
+            updatedAt: now,
+          },
+        },
+        today: { date: '2026-10-21', books: {} },
+        activity: {},
+      },
+      now,
+    );
+    expect(kept.cards[sample.id].killed).toBe(true);
+    expect(kept.cards[sample.id].notebook).toBe(true);
+    expect(kept.cards[sample.id].stage).toBe(2);
+    expect(kept.cards[sample.id].introduced).toBe(true);
+    expect(isDue(kept.cards[sample.id], now)).toBe(false);
+
+    const plain = sanitize(
+      {
+        settings: { bookId: 'n5', dailyNew: 10, autoSpeak: true, nickname: '同学' },
+        cards: {
+          [sample.id]: { introduced: true, stage: 2, due: now + DAY_MS, notebook: false, lapses: 0, reviews: 1, correct: 1, updatedAt: now },
+        },
+        today: { date: '2026-10-21', books: {} },
+        activity: {},
+      },
+      now,
+    );
+    expect(plain.cards[sample.id].killed).toBe(false);
+    expect(plain.cards[sample.id].stage).toBe(2);
+    expect(plain.srsVersion).toBe(3);
+  });
+
+  it('巩固时再点记得，不会把间隔再推一档', () => {
+    const word = wordsInBook('n5')[0];
+    let state = reducer(freshState(now), { type: 'rate', wordId: word.id, rating: 'good', kind: 'new', firstPass: true, now });
+    const due = state.cards[word.id].due;
+    state = reducer(state, { type: 'rate', wordId: word.id, rating: 'good', kind: 'new', firstPass: false, schedule: false, now: now + 1000 });
+    expect(state.cards[word.id].stage).toBe(1);
+    expect(state.cards[word.id].due).toBe(due);
+    state = reducer(state, { type: 'rate', wordId: word.id, rating: 'again', kind: 'new', firstPass: false, schedule: true, now: now + 2000 });
+    expect(state.cards[word.id].stage).toBe(0);
+    expect(state.cards[word.id].due).toBe(now + 2000);
   });
 });

@@ -1,11 +1,11 @@
-export type Rating = 'again' | 'hard' | 'good' | 'easy';
+import type { CourseProgress } from './lib/course';
 
-export const DAILY_CHOICES = [5, 10, 15, 20, 30] as const;
-export const DAILY_MIN = 1;
-export const DAILY_MAX = 50;
+export type Rating = 'again' | 'good';
+
+export const DAILY_CHOICES = [10, 20, 30, 50, 100] as const;
 
 export function isDailyNew(value: number): boolean {
-  return Number.isInteger(value) && value >= DAILY_MIN && value <= DAILY_MAX;
+  return (DAILY_CHOICES as readonly number[]).includes(value);
 }
 
 export type Sense = { pos: string; def: string };
@@ -37,6 +37,7 @@ export type Card = {
   stage: number;
   due: number;
   notebook: boolean;
+  killed?: boolean;
   lapses: number;
   reviews: number;
   correct: number;
@@ -70,14 +71,18 @@ export type Settings = {
   bookId: string;
   dailyNew: number;
   autoSpeak: boolean;
+  clozeExample: boolean;
   nickname: string;
 };
 
 export type State = {
   settings: Settings;
+  course: CourseProgress;
   cards: Record<string, Card>;
   today: DayRecord;
   activity: Record<string, Activity>;
   customBooks: Book[];
   customWords: Word[];
+  /** 3 = 按自然日复习。2 是分钟档，更早的档按天数迁移。 */
+  srsVersion?: number;
 };

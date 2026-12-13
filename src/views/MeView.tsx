@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DriveSyncPanel } from '../components/DriveSyncPanel';
+import { AccountPanel } from '../components/AccountPanel';
 import { ShellMark } from '../components/Icons';
 import { DailyGoal } from '../components/DailyGoal';
 import { TopBar, WordRow } from '../components/ui';
@@ -50,14 +50,18 @@ export function MeView() {
           <span>自动发音</span>
           <strong>{state.settings.autoSpeak ? '开' : '关'}</strong>
         </button>
+        <button className="link-row" type="button" aria-pressed={state.settings.clozeExample} onClick={() => dispatch({ type: 'toggle-cloze' })}>
+          <span>例句挖空</span>
+          <strong>{state.settings.clozeExample ? '开' : '关'}</strong>
+        </button>
       </section>
 
-      <DriveSyncPanel />
+      <AccountPanel />
 
       <section className="panel about">
         <h2>关于</h2>
         <p>
-          扇贝日语沿用扇贝的学法：选词书、定量新学、到期复习。看日语回忆意思后，用不认识 / 模糊 / 认识 / 太简单安排下次见面。N4 及以上词书会包含更低级别；低级学过的词会直接算已学。内置词表来自 eggrolls JLPT 一万词（CC BY-NC 4.0）。进度默认留在本机，也可同步到你的 Google Drive 应用数据目录。
+          看日语回忆意思，然后选记得或不记得。记得之后排到明天，再是 2、4、7、15、30 天，下次打开就能复习。不记得会马上回到这一组。N4 及以上词书会包含更低级别；低级学过的词会直接算已学。内置词表来自 eggrolls JLPT 一万词（CC BY-NC 4.0）。登录之后，背词记录保存在服务器上。
         </p>
       </section>
 
@@ -69,7 +73,7 @@ export function MeView() {
         <div className="sheet-mask" onClick={() => setConfirming(false)}>
           <section className="modal" role="dialog" aria-modal="true" aria-labelledby="reset-title" onClick={(event) => event.stopPropagation()}>
             <h2 id="reset-title">清空这台设备上的进度？</h2>
-            <p>词书还会留着。打卡、生词本和学习阶段会消失，不能恢复。</p>
+            <p>词书还会留着。课程进度、打卡、生词本和单词学习阶段会消失，不能恢复。</p>
             <div className="spell-actions">
               <button className="text-btn" type="button" onClick={() => setConfirming(false)}>
                 取消

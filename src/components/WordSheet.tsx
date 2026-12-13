@@ -16,9 +16,11 @@ export function WordSheet({ word, onClose }: { word: Word; onClose: () => void }
   const card = state.cards[word.id];
   const book = findBook(state, word.bookId) ?? books[0];
   const [confirming, setConfirming] = useState(false);
+  const [killing, setKilling] = useState(false);
 
   useEffect(() => {
     setConfirming(false);
+    setKilling(false);
   }, [word.id]);
 
   useEffect(() => {
@@ -63,7 +65,9 @@ export function WordSheet({ word, onClose }: { word: Word; onClose: () => void }
             <IconVolume />
           </button>
         </p>
-        <p className="sheet-status">{card?.introduced ? `${stageLabel(card)} · ${formatReviewDay(card.due)}` : '还没有学过'}</p>
+        <p className="sheet-status">
+          {card?.killed ? stageLabel(card) : card?.introduced ? `${stageLabel(card)} · ${formatReviewDay(card.due)}` : '还没有学过'}
+        </p>
         {word.senses.map((sense) => (
           <p className="sense" key={sense.pos + sense.def}>
             <span>{sense.pos}</span>
@@ -72,8 +76,20 @@ export function WordSheet({ word, onClose }: { word: Word; onClose: () => void }
         ))}
         {word.examples.map((example) => (
           <blockquote className="example" key={example.jp}>
-            <p>
-              <Highlight text={example.jp} word={word.word} />
+            <p className="example-line">
+              <span className="example-jp">
+                <Highlight text={example.jp} word={word.word} />
+              </span>
+              <button
+                className="speak-btn"
+                type="button"
+                aria-label="朗读例句"
+                onClick={() => {
+                  if (!speak(example.jp)) ui.toast('这台设备暂时不能朗读');
+                }}
+              >
+                <IconVolume />
+              </button>
             </p>
             <p>{example.zh}</p>
           </blockquote>
@@ -100,7 +116,44 @@ export function WordSheet({ word, onClose }: { word: Word; onClose: () => void }
           >
             {card?.notebook ? '移出生词本' : '加入生词本'}
           </button>
+          {card?.killed ? (
+            <button
+              className="text-btn"
+              type="button"
+              onClick={() => {
+                dispatch({ type: 'unkill', wordId: word.id, now: Date.now() });
+                ui.toast('已撤销斩');
+              }}
+            >
+              撤销斩
+            </button>
+          ) : (
+            <button className="kill-btn" type="button" onClick={() => setKilling(true)}>
+              斩
+            </button>
+          )}
         </div>
+        {killing && !card?.killed ? (
+          <div className="kill-confirm">
+            <p>斩掉之后这个词不再出现。</p>
+            <div className="kill-confirm-actions">
+              <button className="text-btn" type="button" onClick={() => setKilling(false)}>
+                取消
+              </button>
+              <button
+                className="danger"
+                type="button"
+                onClick={() => {
+                  dispatch({ type: 'kill', wordId: word.id, now: Date.now() });
+                  setKilling(false);
+                  ui.toast('已斩，这个词不再出现');
+                }}
+              >
+                斩掉
+              </button>
+            </div>
+          </div>
+        ) : null}
         {book.custom ? (
           confirming ? (
             <div className="delete-confirm">

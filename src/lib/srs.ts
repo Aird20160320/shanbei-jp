@@ -1,10 +1,43 @@
 import type { Card, Rating } from '../types';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
-/** 阶段 1 起对应的间隔天数。阶段 0 表示还没稳住。 */
-export const INTERVALS = [0, 1, 2, 4, 7, 15, 30, 60, 120] as const;
-export const MAX_STAGE = INTERVALS.length - 1;
+/**
+ * 记住一次就进下一档，全部按天：明天、2、4、7、15、30 天。
+ * 不按分钟计时。阶段 0 表示还没记住，或者刚选了不记得。
+ */
+export const EBBINGHAUS_MS = [DAY_MS, 2 * DAY_MS, 4 * DAY_MS, 7 * DAY_MS, 15 * DAY_MS, 30 * DAY_MS] as const;
+export const MAX_STAGE = EBBINGHAUS_MS.length;
+
+/** 更早的天数档：0、1、2、4、7、15、30、60、120 天。 */
+const LEGACY_STAGE = [0, 1, 2, 3, 4, 5, 6, 6, 6];
+/** 曾短暂用过的分钟档：5 分钟、30 分钟、12 小时，然后 1 到 30 天。 */
+const MINUTE_STAGE = [0, 1, 1, 1, 1, 2, 3, 4, 5, 6];
+
+export function intervalMs(stage: number): number {
+  if (stage <= 0) return 0;
+  return EBBINGHAUS_MS[Math.min(MAX_STAGE, stage) - 1];
+}
+
+function mapStage(table: readonly number[], stage: number): number {
+  const index = Math.min(table.length - 1, Math.max(0, Math.round(stage)));
+  return table[index] ?? 0;
+}
+
+export function migrateLegacyStage(stage: number): number {
+  return mapStage(LEGACY_STAGE, stage);
+}
+
+export function migrateMinuteStage(stage: number): number {
+  return mapStage(MINUTE_STAGE, stage);
+}
+
+/** 下一次复习落在第 N 个自然日的零点，打开应用就能看到，不用到点提醒。 */
+export function dueOnDay(stage: number, now: number): number {
+  if (stage <= 0) return now;
+  return startOfDay(now) + intervalMs(stage);
+}
 
 export function emptyCard(): Card {
   return {
@@ -26,6 +59,7 @@ export function clampStage(stage: number): number {
 }
 
 export function isDue(card: Card | undefined, now: number): boolean {
+  if (card?.killed) return false;
   return !!card?.introduced && card.due <= now;
 }
 
@@ -34,7 +68,6 @@ export function applyRating(card: Card, rating: Rating, now: number): Card {
   const next: Card = {
     ...card,
     introduced: true,
-    stage: stageNow,
     reviews: card.reviews + 1,
     updatedAt: now,
     reviewedAt: now,
@@ -43,46 +76,39 @@ export function applyRating(card: Card, rating: Rating, now: number): Card {
   };
 
   if (rating === 'again') return { ...next, stage: 0, due: now };
-
-  if (rating === 'hard') {
-    if (stageNow <= 0) return { ...next, stage: 1, due: now + DAY_MS };
-    const days = Math.max(1, Math.round(INTERVALS[stageNow] / 2));
-    return { ...next, stage: stageNow, due: now + days * DAY_MS };
-  }
-
-  if (rating === 'good') {
-    const stage = stageNow === 0 ? 2 : Math.min(MAX_STAGE, stageNow + 1);
-    return { ...next, stage, due: now + INTERVALS[stage] * DAY_MS };
-  }
-
-  const stage = stageNow === 0 ? 3 : Math.min(MAX_STAGE, stageNow + 2);
-  return { ...next, stage, due: now + INTERVALS[stage] * DAY_MS };
+  const stage = Math.min(MAX_STAGE, stageNow + 1);
+  return { ...next, stage, due: dueOnDay(stage, now) };
 }
 
 export function formatDelay(ms: number): string {
   if (ms < 1000) return '马上';
   const minutes = Math.round(ms / 60000);
   if (minutes < 90) return `${Math.max(1, minutes)} 分钟`;
-  const days = ms / DAY_MS;
-  if (days < 45) return `${Math.max(1, Math.round(days))} 天`;
+  const hours = Math.round(ms / HOUR_MS);
+  if (hours < 20) return `${hours} 小时`;
+  const days = Math.round(ms / DAY_MS);
+  if (days < 45) return `${Math.max(1, days)} 天`;
   return `${Math.max(1, Math.round(days / 30))} 个月`;
 }
 
 export function previewDelay(stage: number, rating: Rating): string {
-  const card = applyRating({ ...emptyCard(), stage: clampStage(stage), introduced: true }, rating, 0);
-  return formatDelay(card.due);
+  if (rating === 'again') return '马上';
+  const days = intervalMs(Math.min(MAX_STAGE, clampStage(stage) + 1)) / DAY_MS;
+  if (days <= 1) return '明天';
+  return `${days} 天`;
 }
 
 export function stageLabel(card: Card | undefined): string {
+  if (card?.killed) return '已斩';
   if (!card?.introduced) return '未学';
   if (card.stage <= 1) return '初识';
   if (card.stage <= 3) return '学习中';
-  if (card.stage <= 5) return '熟悉';
+  if (card.stage < MAX_STAGE) return '熟悉';
   return '已掌握';
 }
 
 export function isMastered(card: Card | undefined): boolean {
-  return !!card?.introduced && card.stage >= 6;
+  return !!card?.killed || (!!card?.introduced && card.stage >= MAX_STAGE);
 }
 
 export function dayKey(date = new Date()): string {
@@ -135,10 +161,10 @@ export function startOfDay(ms: number): number {
 
 export function formatReviewDay(due: number, now = Date.now()): string {
   if (due <= now) return '待复习';
-  const days = Math.round((due - now) / DAY_MS);
+  const days = Math.round((startOfDay(due) - startOfDay(now)) / DAY_MS);
   if (days <= 0) return '今天稍后';
   if (days === 1) return '明天';
-  if (days < 30) return `${days} 天后`;
+  if (days <= 30) return `${days} 天后`;
   const date = new Date(due);
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 }

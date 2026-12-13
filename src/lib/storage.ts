@@ -1,9 +1,10 @@
 import { isBookId, wordById } from '../data/words';
 import { isDailyNew, type Activity, type Book, type BookDay, type Card, type State, type Word } from '../types';
+import { readCourseProgress } from './course';
 import { COVER_PALETTE, buildCustomWord } from './draft';
 import { reviewedAtOf } from './memory';
 import { freshState } from './reducer';
-import { clampStage, dayKey } from './srs';
+import { DAY_MS, clampStage, dayKey, dueOnDay, migrateLegacyStage, migrateMinuteStage } from './srs';
 
 const KEY = 'shanbei-jp-v1';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -90,21 +91,31 @@ export function sanitize(input: unknown, now = Date.now()): State {
   const dailyNew = settings && isDailyNew(settings.dailyNew) ? settings.dailyNew : 10;
   const nickname = settings && typeof settings.nickname === 'string' && settings.nickname.trim() ? settings.nickname.trim().slice(0, 12) : '同学';
   const autoSpeak = settings?.autoSpeak !== false;
+  const clozeExample = settings?.clozeExample !== false;
 
+  const scheduleVersion = raw.srsVersion === 3 ? 3 : raw.srsVersion === 2 ? 2 : 1;
   const cards: Record<string, Card> = {};
   if (raw.cards && typeof raw.cards === 'object') {
     for (const [id, card] of Object.entries(raw.cards)) {
       if ((!wordById[id] && !customWordIds.has(id)) || !card || typeof card !== 'object') continue;
       const current = card as Partial<Card>;
       const introduced = !!current.introduced;
-      const stage = introduced ? clampStage(num(current.stage)) : 0;
-      const due = num(current.due);
+      const stage = !introduced
+        ? 0
+        : scheduleVersion === 3
+          ? clampStage(num(current.stage))
+          : scheduleVersion === 2
+            ? migrateMinuteStage(num(current.stage))
+            : migrateLegacyStage(num(current.stage));
+      let due = num(current.due);
+      if (introduced && scheduleVersion === 2 && due > now && due - now < DAY_MS) due = dueOnDay(stage, now);
       const updatedAt = num(current.updatedAt);
       cards[id] = {
         introduced,
         stage,
         due,
         notebook: !!current.notebook,
+        killed: current.killed === true,
         lapses: num(current.lapses),
         reviews: num(current.reviews),
         correct: num(current.correct),
@@ -159,12 +170,14 @@ export function sanitize(input: unknown, now = Date.now()): State {
   }
 
   return {
-    settings: { bookId, dailyNew, autoSpeak, nickname },
+    settings: { bookId, dailyNew, autoSpeak, clozeExample, nickname },
+    course: readCourseProgress(raw.course),
     cards,
     today: { date: today.date, books },
     activity,
     customBooks,
     customWords,
+    srsVersion: 3,
   };
 }
 
@@ -184,4 +197,32 @@ export function loadState(): State {
 export function saveState(state: State): void {
   if (typeof localStorage === 'undefined') return;
   localStorage.setItem(KEY, JSON.stringify({ version: 1, state }));
+}
+
+const UPDATED_KEY = 'shanbei-jp-sync-meta';
+
+export function readLocalUpdatedAt(): number {
+  if (typeof localStorage === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(UPDATED_KEY);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as { updatedAt?: number };
+    return typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function touchLocalUpdatedAt(updatedAt = Date.now()): number {
+  if (typeof localStorage === 'undefined') return updatedAt;
+  const previous = localStorage.getItem(UPDATED_KEY);
+  let lastSyncAt: number | null = null;
+  try {
+    const parsed = previous ? (JSON.parse(previous) as { lastSyncAt?: number | null }) : null;
+    lastSyncAt = typeof parsed?.lastSyncAt === 'number' ? parsed.lastSyncAt : null;
+  } catch {
+    lastSyncAt = null;
+  }
+  localStorage.setItem(UPDATED_KEY, JSON.stringify({ lastSyncAt, updatedAt }));
+  return updatedAt;
 }

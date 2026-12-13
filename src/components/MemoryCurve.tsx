@@ -92,7 +92,7 @@ function Chart({
 export function MemoryOverview() {
   const { state } = useStore();
   const now = Date.now();
-  const cards = Object.values(state.cards).filter((card) => card.introduced);
+  const cards = Object.values(state.cards).filter((card) => card.introduced && !card.killed);
   const average = cards.length === 0 ? null : retentionPercent(cards.reduce((sum, card) => sum + wordRetention(card, now), 0) / cards.length);
   const due = cards.filter((card) => isDue(card, now)).length;
   const steady = cards.length - due;
@@ -115,10 +115,10 @@ export function MemoryOverview() {
       <Chart series={ladderSegments()} dots={dots} label={label} />
       <div className="memory-axis" aria-hidden="true">
         {LADDER_DAYS.map((days) => (
-          <span key={days}>{days}</span>
+          <span key={days}>{ladderLabel(days)}</span>
         ))}
       </div>
-      <p className="meter-hint">横轴是每档复习的间隔天数。圆点是正在记的词，掉到虚线以下就该复习了。</p>
+      <p className="meter-hint">横轴是艾宾浩斯复习间隔。圆点是正在记的词，掉到虚线以下就该复习了。</p>
       <div className="memory-counts">
         <div>
           <b>{due}</b>
@@ -151,6 +151,14 @@ export function MemoryOverview() {
   );
 }
 
+function ladderLabel(days: number): string {
+  const minutes = Math.round(days * 24 * 60);
+  if (minutes < 90) return `${minutes}分`;
+  const hours = Math.round(days * 24);
+  if (hours < 20) return `${hours}时`;
+  return `${Math.round(days)}天`;
+}
+
 function bucketLabel(index: number, now: number): string {
   if (index === 0) return '今';
   if (index === 1) return '明';
@@ -169,6 +177,16 @@ export function WordMemory({ card }: { card: Card | undefined }) {
           <span>该复习</span>
         </div>
         <p>学过一次之后，会从接近 100% 往下降。降到 80% 左右时再见面。</p>
+      </section>
+    );
+  }
+
+  if (card.killed) {
+    return (
+      <section className="memory-block">
+        <h3>记忆曲线</h3>
+        <Chart series={[idealCurve()]} height={132} label="这个词已经斩掉，不会再出现。" />
+        <p>已经斩掉，不会再安排复习。</p>
       </section>
     );
   }

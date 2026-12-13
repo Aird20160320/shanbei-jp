@@ -33,6 +33,14 @@ export function IconHome() {
   );
 }
 
+export function IconCourse() {
+  return (
+    <Stroke>
+      <path d="m2 9 10-5 10 5-10 5zM6 11v6q6 5 12 0v-6M22 9v7" />
+    </Stroke>
+  );
+}
+
 export function IconBook() {
   return (
     <Stroke>

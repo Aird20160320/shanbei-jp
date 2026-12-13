@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { IconBookmark, IconClose, IconVolume } from '../components/Icons';
+import { MeaningQuiz } from '../components/MeaningQuiz';
 import { Highlight } from '../components/ui';
-import { wordsForBook } from '../lib/catalog';
-import { buildSession, nextQueue, type SessionItem } from '../lib/session';
+import { allWords, relatedWords, wordsForBook } from '../lib/catalog';
+import { buildMeaningChoices, type MeaningChoice } from '../lib/choices';
+import { clozeSentence } from '../lib/cloze';
+import { advanceGroupedSession, buildSession, startGroupedSession, withoutWords, type GroupedCursor } from '../lib/session';
 import { speak, stopSpeaking } from '../lib/speech';
 import { formatChineseDate, previewDelay } from '../lib/srs';
 import { dashboard } from '../lib/selectors';
@@ -10,30 +13,58 @@ import { useStore } from '../store';
 import type { Rating } from '../types';
 import { useUi } from '../ui';
 
+const QUIZ_WRONG_PAUSE_MS = 1000;
+
 const RATINGS: { id: Rating; label: string }[] = [
-  { id: 'again', label: '不认识' },
-  { id: 'hard', label: '模糊' },
-  { id: 'good', label: '认识' },
-  { id: 'easy', label: '太简单' },
+  { id: 'again', label: '不记得' },
+  { id: 'good', label: '记得' },
 ];
 
 export function LearnView({ extra }: { extra: boolean }) {
   const { state, dispatch } = useStore();
   const ui = useUi();
-  const [queue, setQueue] = useState<SessionItem[]>(() => buildSession(state, Date.now(), extra));
-  const [total] = useState(() => buildSession(state, Date.now(), extra).length);
+  const [cursor, setCursor] = useState<GroupedCursor>(() => startGroupedSession(buildSession(state, Date.now(), extra), extra));
   const [done, setDone] = useState(0);
   const [revealed, setRevealed] = useState(false);
-  const [counts, setCounts] = useState({ again: 0, hard: 0, good: 0, easy: 0, news: 0, reviews: 0 });
-  const current = queue[0];
+  const [exampleOpen, setExampleOpen] = useState(false);
+  const [killConfirming, setKillConfirming] = useState(false);
+  const [quiz, setQuiz] = useState<MeaningChoice[] | null>(null);
+  const [quizPick, setQuizPick] = useState<number | null>(null);
+  const [counts, setCounts] = useState({ again: 0, good: 0, news: 0, reviews: 0 });
+  const current = cursor.queue[0];
+  const wordTotal = cursor.groups.reduce((sum, group) => sum + group.length, 0);
 
   const rateRef = useRef<(rating: Rating) => void>(() => undefined);
+  const pickRef = useRef<(index: number) => void>(() => undefined);
+  const quizRef = useRef<MeaningChoice[] | null>(null);
+  const quizPickRef = useRef<number | null>(null);
+  const quizLock = useRef(false);
+  const quizTimer = useRef<number | null>(null);
   const revealRef = useRef<() => void>(() => undefined);
   revealRef.current = () => setRevealed(true);
+  quizRef.current = quiz;
+  quizPickRef.current = quizPick;
 
   useEffect(() => {
     setRevealed(false);
-  }, [current?.word.id, current?.passes]);
+    setExampleOpen(false);
+    setKillConfirming(false);
+    setQuiz(null);
+    setQuizPick(null);
+    quizLock.current = false;
+    return () => {
+      if (quizTimer.current !== null) {
+        window.clearTimeout(quizTimer.current);
+        quizTimer.current = null;
+      }
+    };
+  }, [current?.word.id, current?.passes, cursor.phase, cursor.groupIndex]);
+
+  useEffect(() => {
+    const ids = new Set(Object.entries(state.cards).filter(([, card]) => card.killed).map(([id]) => id));
+    if (ids.size === 0) return;
+    setCursor((existing) => withoutWords(existing, ids));
+  }, [state.cards]);
 
   useEffect(() => {
     if (!current || !state.settings.autoSpeak) return;
@@ -46,13 +77,28 @@ export function LearnView({ extra }: { extra: boolean }) {
       const target = event.target;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
       if (!current) return;
+      if (killConfirming) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setKillConfirming(false);
+        }
+        return;
+      }
+      if (quizRef.current) {
+        if (quizPickRef.current !== null || quizLock.current) return;
+        const index = ['1', '2', '3', '4'].indexOf(event.key);
+        if (index < 0 || index >= quizRef.current.length) return;
+        event.preventDefault();
+        pickRef.current(index);
+        return;
+      }
       if ((event.key === ' ' || event.key === 'Enter') && !revealed) {
         event.preventDefault();
         revealRef.current();
         return;
       }
       if (!revealed) return;
-      const map: Record<string, Rating> = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' };
+      const map: Record<string, Rating> = { '1': 'again', '2': 'good' };
       const rating = map[event.key];
       if (!rating) return;
       event.preventDefault();
@@ -60,40 +106,104 @@ export function LearnView({ extra }: { extra: boolean }) {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [current, revealed]);
+  }, [current, revealed, killConfirming]);
 
-  function rate(rating: Rating) {
-    if (!current) return;
-    const firstPass = current.passes === 0;
+  function applyRating(rating: Rating) {
+    if (!current) return null;
+    const step = advanceGroupedSession(cursor, rating);
     dispatch({
       type: 'rate',
       wordId: current.word.id,
       rating,
       kind: current.kind,
-      firstPass,
+      firstPass: step.firstPass,
       now: Date.now(),
+      schedule: cursor.phase === 'learn' || rating === 'again',
     });
     setCounts((prev) => ({
       ...prev,
       [rating]: prev[rating] + 1,
-      news: prev.news + (firstPass && current.kind === 'new' ? 1 : 0),
-      reviews: prev.reviews + (firstPass && current.kind === 'review' ? 1 : 0),
+      news: prev.news + (step.firstPass && current.kind === 'new' ? 1 : 0),
+      reviews: prev.reviews + (step.firstPass && current.kind === 'review' ? 1 : 0),
     }));
-    const leaving = rating !== 'again' || current.passes >= 2;
-    if (leaving) setDone((value) => value + 1);
-    setQueue((items) => nextQueue(items, rating));
+    if (step.leftQueue) setDone((value) => value + 1);
+    return step;
+  }
+
+  function commitRating(rating: Rating) {
+    const step = applyRating(rating);
+    if (step) setCursor(step.cursor);
+  }
+
+  function startMeaningQuiz() {
+    if (!current) return;
+    setQuizPick(null);
+    setQuiz(buildMeaningChoices(current.word, wordsForBook(state, state.settings.bookId), allWords(state)));
+  }
+
+  function pickMeaning(index: number) {
+    if (!quiz || quizLock.current) return;
+    const choice = quiz[index];
+    if (!choice) return;
+    quizLock.current = true;
+    if (choice.correct) {
+      setQuiz(null);
+      commitRating('good');
+      return;
+    }
+    setQuizPick(index);
+    const step = applyRating('again');
+    if (quizTimer.current !== null) window.clearTimeout(quizTimer.current);
+    quizTimer.current = window.setTimeout(() => {
+      quizTimer.current = null;
+      setQuiz(null);
+      setQuizPick(null);
+      if (step) setCursor(step.cursor);
+    }, QUIZ_WRONG_PAUSE_MS);
+  }
+
+  function rate(rating: Rating) {
+    if (!current || killConfirming || quiz || quizLock.current) return;
+    if (rating === 'good') {
+      startMeaningQuiz();
+      return;
+    }
+    commitRating(rating);
+  }
+
+  function confirmKill() {
+    if (!current) return;
+    if (quizTimer.current !== null) {
+      window.clearTimeout(quizTimer.current);
+      quizTimer.current = null;
+    }
+    quizLock.current = false;
+    setQuiz(null);
+    setQuizPick(null);
+    const ids = new Set(relatedWords(state, current.word).map((item) => item.id));
+    dispatch({ type: 'kill', wordId: current.word.id, now: Date.now() });
+    setKillConfirming(false);
+    setDone((value) => value + 1);
+    setCursor((existing) => withoutWords(existing, ids));
+    ui.toast('已斩，这个词不再出现');
   }
 
   rateRef.current = rate;
+  pickRef.current = pickMeaning;
 
   if (!current) {
-    return <Summary total={total} counts={counts} extra={extra} />;
+    return <Summary total={wordTotal} counts={counts} extra={extra} />;
   }
 
   const card = state.cards[current.word.id];
   const stage = card?.stage ?? 0;
-  const progress = total === 0 ? 0 : Math.round((done / total) * 100);
-  const kindLabel = current.passes > 0 ? '巩固' : current.kind === 'new' ? '新词' : '复习';
+  const slots = wordTotal * 2;
+  const progress = slots === 0 ? 0 : Math.round((done / slots) * 100);
+  const before = cursor.groups.slice(0, cursor.groupIndex).reduce((sum, group) => sum + group.length, 0);
+  const group = cursor.groups[cursor.groupIndex] ?? [];
+  const indexInGroup = Math.max(0, group.findIndex((item) => item.word.id === current.word.id));
+  const wordIndex = Math.min(wordTotal, before + indexInGroup + 1);
+  const kindLabel = cursor.phase === 'consolidate' || current.passes > 0 ? '巩固' : current.kind === 'new' ? '新词' : '复习';
 
   return (
     <div className="learn">
@@ -104,7 +214,12 @@ export function LearnView({ extra }: { extra: boolean }) {
         <div className="learn-progress" aria-hidden="true">
           <div style={{ width: `${progress}%` }} />
         </div>
-        <span className="learn-count">本组 {done}/{total}</span>
+        <span className="learn-count" aria-label={`第 ${wordIndex} 个，共 ${wordTotal} 个`}>
+          {wordIndex}/{wordTotal}
+        </span>
+        <button className="kill-btn" type="button" onClick={() => setKillConfirming(true)}>
+          斩
+        </button>
         <button
           className={`icon-btn bookmark ${card?.notebook ? 'on' : ''}`}
           type="button"
@@ -119,6 +234,19 @@ export function LearnView({ extra }: { extra: boolean }) {
           <IconBookmark filled={!!card?.notebook} />
         </button>
       </header>
+      {killConfirming ? (
+        <div className="kill-confirm">
+          <p>斩掉之后这个词不再出现。</p>
+          <div className="kill-confirm-actions">
+            <button className="text-btn" type="button" onClick={() => setKillConfirming(false)}>
+              取消
+            </button>
+            <button className="danger" type="button" onClick={confirmKill}>
+              斩掉
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <div
         className={`learn-body ${revealed ? '' : 'is-hidden'}`}
@@ -145,7 +273,9 @@ export function LearnView({ extra }: { extra: boolean }) {
           </button>
         </p>
 
-        {revealed ? (
+        {quiz ? (
+          <MeaningQuiz choices={quiz} picked={quizPick} onPick={pickMeaning} />
+        ) : revealed ? (
           <div className="meaning">
             {current.word.senses.map((sense) => (
               <p className="sense" key={sense.pos + sense.def}>
@@ -153,14 +283,47 @@ export function LearnView({ extra }: { extra: boolean }) {
                 {sense.def}
               </p>
             ))}
-            {current.word.examples.map((example) => (
-              <blockquote className="example" key={example.jp}>
-                <p>
-                  <Highlight text={example.jp} word={current.word.word} />
-                </p>
-                <p>{example.zh}</p>
-              </blockquote>
-            ))}
+            {current.word.examples.map((example, index) => {
+              const cloze = state.settings.clozeExample && index === 0 ? clozeSentence(example.jp, current.word.word) : null;
+              const masked = cloze != null && !exampleOpen;
+              return (
+                <blockquote className="example" key={example.jp}>
+                  <p className="example-line">
+                    <span className="example-jp">
+                      {masked && cloze ? (
+                        <ClozeText text={cloze} onReveal={() => setExampleOpen(true)} />
+                      ) : (
+                        <Highlight text={example.jp} word={current.word.word} />
+                      )}
+                      {masked ? (
+                        <button
+                          className="example-reveal"
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setExampleOpen(true);
+                          }}
+                        >
+                          看原句
+                        </button>
+                      ) : null}
+                    </span>
+                    <button
+                      className="speak-btn"
+                      type="button"
+                      aria-label="朗读例句"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (!speak(masked && cloze ? cloze : example.jp)) ui.toast('这台设备暂时不能朗读');
+                      }}
+                    >
+                      <IconVolume />
+                    </button>
+                  </p>
+                  <p>{example.zh}</p>
+                </blockquote>
+              );
+            })}
             {current.word.synonyms.length > 0 ? (
               <p className="synonyms">
                 相关
@@ -185,9 +348,9 @@ export function LearnView({ extra }: { extra: boolean }) {
         )}
       </div>
 
-      {revealed ? (
+      {quiz ? null : revealed ? (
         <footer className="rates">
-          <p className="kbd-hint">1 不认识 · 2 模糊 · 3 认识 · 4 太简单</p>
+          <p className="kbd-hint">1 不记得 · 2 记得</p>
           <div className="rate-row">
             {RATINGS.map((item) => (
               <button className={`rate ${item.id}`} type="button" key={item.id} onClick={() => rate(item.id)}>
@@ -209,13 +372,41 @@ export function LearnView({ extra }: { extra: boolean }) {
   );
 }
 
+function ClozeText({ text, onReveal }: { text: string; onReveal: () => void }) {
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let index = 0;
+  for (const match of text.matchAll(/\u3000+/g)) {
+    const start = match.index ?? 0;
+    if (start > last) nodes.push(<span key={`t-${index}`}>{text.slice(last, start)}</span>);
+    nodes.push(
+      <button
+        key={`b-${index}`}
+        className="cloze-blank"
+        type="button"
+        aria-label="看原句"
+        onClick={(event) => {
+          event.stopPropagation();
+          onReveal();
+        }}
+      >
+        {match[0]}
+      </button>,
+    );
+    last = start + match[0].length;
+    index += 1;
+  }
+  if (last < text.length) nodes.push(<span key={`t-${index}`}>{text.slice(last)}</span>);
+  return <>{nodes}</>;
+}
+
 function Summary({
   total,
   counts,
   extra,
 }: {
   total: number;
-  counts: { again: number; hard: number; good: number; easy: number; news: number; reviews: number };
+  counts: { again: number; good: number; news: number; reviews: number };
   extra: boolean;
 }) {
   const { state } = useStore();
@@ -223,9 +414,10 @@ function Summary({
   const home = dashboard(state);
   const remaining = wordsForBook(state, state.settings.bookId).filter((word) => !state.cards[word.id]?.introduced).length;
   const empty = total === 0;
+  const shortfall = Math.max(0, state.settings.dailyNew - home.newCount);
 
   async function copySummary() {
-    const text = `扇贝日语 ${formatChineseDate()}\n新学 ${home.newCount} · 复习 ${home.reviewCount}\n连续 ${home.streak} 天`;
+    const text = `每日日语 ${formatChineseDate()}\n新学 ${home.newCount} · 复习 ${home.reviewCount}\n连续 ${home.streak} 天`;
     try {
       await navigator.clipboard.writeText(text);
       ui.toast('今日小结已复制');
@@ -237,37 +429,29 @@ function Summary({
   return (
     <section className="done">
       <div className={`seal ${home.checkedIn ? 'stamped' : ''}`}>{home.checkedIn ? '已打卡' : empty ? '今天' : '完成'}</div>
-      <h2>{empty ? '这组里暂时没有词' : home.checkedIn ? '今天的计划完成了' : '这组学完了'}</h2>
+      <h2>{empty ? '这次暂时没有词' : home.checkedIn ? '今天的计划完成了' : '这次学完了'}</h2>
       <p className="done-lead">
         {empty
           ? extra
             ? '新词已经学完，去换一本词书吧。'
             : '新学名额和到期复习都空着。'
-          : `本组新学 ${counts.news}，复习 ${counts.reviews}`}
+          : `这次新学 ${counts.news} 个，复习 ${counts.reviews} 个。记得会排到下一档，不记得会马上再认。`}
       </p>
       {!empty ? (
         <ul className="done-stats">
           <li>
             <b>{counts.again}</b>
-            <span>不认识</span>
-          </li>
-          <li>
-            <b>{counts.hard}</b>
-            <span>模糊</span>
+            <span>不记得</span>
           </li>
           <li>
             <b>{counts.good}</b>
-            <span>认识</span>
-          </li>
-          <li>
-            <b>{counts.easy}</b>
-            <span>太简单</span>
+            <span>记得</span>
           </li>
         </ul>
       ) : null}
       <p className="done-today">
         今日新学 {home.newCount}/{state.settings.dailyNew}
-        {home.checkedIn ? ' · 已计入连续打卡' : ''}
+        {home.checkedIn ? ' · 已计入连续打卡' : shortfall > 0 ? ` · 还差 ${shortfall} 个` : ''}
       </p>
       <button className="primary xl" type="button" onClick={() => ui.go('home')}>
         返回首页

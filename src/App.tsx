@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { findWord } from './lib/catalog';
 import { WordSheet } from './components/WordSheet';
-import { IconBook, IconChart, IconHome, IconUser, ShellMark } from './components/Icons';
+import { IconBook, IconChart, IconCourse, IconHome, IconUser, ShellMark } from './components/Icons';
 import { BooksView } from './views/BooksView';
+import { CoursesView } from './views/CoursesView';
 import { HomeView } from './views/HomeView';
 import { LearnView } from './views/LearnView';
 import { MeView, NotebookView } from './views/MeView';
@@ -12,6 +13,7 @@ import { UiProvider, type View } from './ui';
 
 const TABS = [
   { id: 'home', label: '学习' },
+  { id: 'courses', label: '课程' },
   { id: 'books', label: '词书' },
   { id: 'stats', label: '统计' },
   { id: 'me', label: '我的' },
@@ -19,14 +21,16 @@ const TABS = [
 
 function TabIcon({ id }: { id: (typeof TABS)[number]['id'] }) {
   if (id === 'home') return <IconHome />;
+  if (id === 'courses') return <IconCourse />;
   if (id === 'books') return <IconBook />;
   if (id === 'stats') return <IconChart />;
   return <IconUser />;
 }
 
-function tabOf(view: View): 'home' | 'books' | 'stats' | 'me' | null {
+function tabOf(view: View): (typeof TABS)[number]['id'] | null {
   if (view === 'learn') return null;
   if (view === 'home') return 'home';
+  if (view === 'courses' || view === 'lesson') return 'courses';
   if (view === 'books' || view === 'book') return 'books';
   if (view === 'stats') return 'stats';
   return 'me';
@@ -93,7 +97,7 @@ export function App() {
           <header className="topnav">
             <button className="brand" type="button" onClick={() => go('home')}>
               <ShellMark size={22} />
-              <span>扇贝日语</span>
+              <span>每日日语</span>
             </button>
             <nav className="topnav-links" aria-label="主导航">
               {TABS.map((item) => (
@@ -114,6 +118,7 @@ export function App() {
         <main ref={scroller} className={`app-main ${view === 'learn' ? 'is-locked' : ''}`}>
           <div className={`app-stage ${view === 'learn' ? 'is-learn' : ''}`}>
             {view === 'home' ? <HomeView /> : null}
+            {view === 'courses' || view === 'lesson' ? <CoursesView /> : null}
             {view === 'learn' ? <LearnView key={sessionKey} extra={extra} /> : null}
             {view === 'books' || view === 'book' ? <BooksView /> : null}
             {view === 'stats' ? <StatsView /> : null}

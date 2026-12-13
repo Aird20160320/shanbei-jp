@@ -8,7 +8,7 @@ import { Cover, Meter } from '../components/ui';
 import { useUi } from '../ui';
 
 export function HomeView() {
-  const { state } = useStore();
+  const { state, dispatch } = useStore();
   const ui = useUi();
   const now = Date.now();
   const home = dashboard(state, now);
@@ -43,6 +43,15 @@ export function HomeView() {
         </div>
         <Meter label="新学" value={home.newCount} total={state.settings.dailyNew} />
         <DailyGoal />
+        <button
+          className="goal-switch"
+          type="button"
+          aria-pressed={state.settings.clozeExample}
+          onClick={() => dispatch({ type: 'toggle-cloze' })}
+        >
+          <span>例句挖空</span>
+          <strong>{state.settings.clozeExample ? '开' : '关'}</strong>
+        </button>
         <Meter label="复习" value={review.value} total={review.total} hint={review.total === 0 ? '今天没有到期的词' : undefined} />
         {queue.length > 0 ? (
           <button className="primary xl" type="button" onClick={() => ui.startLearn(false)}>

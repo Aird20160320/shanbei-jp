@@ -1,17 +1,22 @@
 import { wordById } from '../data/words';
 import { isDailyNew, type Activity, type Book, type BookDay, type Rating, type State, type Word } from '../types';
 import { findWord, isCustomBook, isKnownBook, relatedWords, wordsForBook } from './catalog';
+import { readCourseProgress, recordStep } from './course';
 import { COVER_PALETTE, buildCustomWord, cleanBlurb, cleanBookName, customBookId, customWordId } from './draft';
 import { applyRating, dayKey, emptyCard, isBookGoalMet, isDue } from './srs';
 
 export type Action =
   | { type: 'tick'; now: number }
-  | { type: 'rate'; wordId: string; rating: Rating; kind: 'new' | 'review'; firstPass: boolean; now: number }
+  | { type: 'course-step'; lessonId: string; count: number }
+  | { type: 'rate'; wordId: string; rating: Rating; kind: 'new' | 'review'; firstPass: boolean; now: number; schedule?: boolean }
   | { type: 'set-book'; bookId: string }
   | { type: 'set-daily'; dailyNew: number; now: number }
   | { type: 'set-nickname'; nickname: string }
   | { type: 'toggle-speak' }
+  | { type: 'toggle-cloze' }
   | { type: 'toggle-notebook'; wordId: string; now: number }
+  | { type: 'kill'; wordId: string; now: number }
+  | { type: 'unkill'; wordId: string; now: number }
   | { type: 'create-book'; name: string; blurb?: string; now: number }
   | { type: 'delete-book'; bookId: string }
   | {
@@ -32,12 +37,14 @@ export type Action =
 
 export function freshState(now = Date.now()): State {
   return {
-    settings: { bookId: 'n5', dailyNew: 10, autoSpeak: true, nickname: '同学' },
+    settings: { bookId: 'n5', dailyNew: 10, autoSpeak: true, clozeExample: true, nickname: '同学' },
+    course: readCourseProgress(),
     cards: {},
     today: { date: dayKey(new Date(now)), books: {} },
     activity: {},
     customBooks: [],
     customWords: [],
+    srsVersion: 3,
   };
 }
 
@@ -113,6 +120,10 @@ function toStoredWord(bookId: string, id: string, built: NonNullable<ReturnType<
 
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
+    case 'course-step': {
+      const course = recordStep(state.course, action.lessonId, action.count);
+      return course === state.course ? state : { ...state, course };
+    }
     case 'tick': {
       const next = ensureToday(state, action.now);
       return next === state ? state : next;
@@ -137,6 +148,8 @@ export function reducer(state: State, action: Action): State {
     }
     case 'toggle-speak':
       return { ...state, settings: { ...state.settings, autoSpeak: !state.settings.autoSpeak } };
+    case 'toggle-cloze':
+      return { ...state, settings: { ...state.settings, clozeExample: !state.settings.clozeExample } };
     case 'toggle-notebook': {
       const word = findWord(state, action.wordId);
       if (!word) return state;
@@ -148,6 +161,51 @@ export function reducer(state: State, action: Action): State {
         cards[related.id] = { ...current, notebook, updatedAt: action.now };
       }
       return { ...state, cards };
+    }
+    case 'kill': {
+      const word = findWord(state, action.wordId);
+      if (!word) return state;
+      const activeBookId = state.settings.bookId;
+      let next = ensureBook(state, activeBookId, action.now);
+      const prev = next.cards[word.id];
+      const countNew = !prev?.introduced && !prev?.killed;
+      const countReview = isDue(prev, action.now);
+      const cards = { ...next.cards };
+      for (const related of relatedWords(next, word)) {
+        const current = cards[related.id] ?? emptyCard();
+        cards[related.id] = {
+          ...current,
+          introduced: true,
+          killed: true,
+          updatedAt: action.now,
+        };
+      }
+      const log = next.today.books[activeBookId];
+      const updated: BookDay = {
+        ...log,
+        newCount: log.newCount + (countNew ? 1 : 0),
+        reviewCount: log.reviewCount + (countReview ? 1 : 0),
+        checkedIn: false,
+      };
+      updated.checkedIn = isBookGoalMet(updated, next.settings.dailyNew, remainingNew({ ...next, cards }, activeBookId));
+      return withActivity({
+        ...next,
+        cards,
+        today: { ...next.today, books: { ...next.today.books, [activeBookId]: updated } },
+      });
+    }
+    case 'unkill': {
+      const word = findWord(state, action.wordId);
+      if (!word) return state;
+      const cards = { ...state.cards };
+      let changed = false;
+      for (const related of relatedWords(state, word)) {
+        const current = cards[related.id];
+        if (!current?.killed) continue;
+        changed = true;
+        cards[related.id] = { ...current, killed: false, updatedAt: action.now };
+      }
+      return changed ? { ...state, cards } : state;
     }
     case 'create-book': {
       const name = cleanBookName(action.name);
@@ -205,6 +263,7 @@ export function reducer(state: State, action: Action): State {
       if (!word) return state;
       const activeBookId = state.settings.bookId;
       let next = ensureBook(state, activeBookId, action.now);
+      if (action.schedule === false) return withActivity(next, action.rating);
       const prev = next.cards[word.id] ?? emptyCard();
       const card = applyRating(prev, action.rating, action.now);
       const log = next.today.books[activeBookId];
@@ -220,6 +279,7 @@ export function reducer(state: State, action: Action): State {
         cards[related.id] = {
           ...card,
           notebook: existing?.notebook || card.notebook,
+          ...(existing?.killed || card.killed ? { killed: true } : {}),
         };
       }
       updated.checkedIn = isBookGoalMet(updated, next.settings.dailyNew, remainingNew({ ...next, cards }, activeBookId));
